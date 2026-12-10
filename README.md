@@ -23,9 +23,9 @@ Headline numbers: **100% noise interception** (chit-chat never pollutes memory) 
 | Repo | Contents |
 | :--- | :--- |
 | [suifei/MemGate-0.8B](https://huggingface.co/suifei/MemGate-0.8B) | safetensors source weights (Apache-2.0) |
-| [suifei/MemGate-0.8B-GGUF](https://huggingface.co/suifei/MemGate-0.8B-GGUF) | Q8_0 (774 MiB, recommended) / Q4_K_M (510 MiB) |
-| [suifei/MemGate-0.8B-FP8](https://huggingface.co/suifei/MemGate-0.8B-FP8) | FP8 E4M3 (746 MiB, per-output-channel scales) |
-| [suifei/MemGate-0.8B-NVFP4](https://huggingface.co/suifei/MemGate-0.8B-NVFP4) | NVFP4 (538 MiB) |
+| [suifei/MemGate-0.8B-GGUF](https://huggingface.co/suifei/MemGate-0.8B-GGUF) | Q8_0 (774 MiB, recommended) / Q4_K_M (510 MiB) — llama.cpp builds |
+| [suifei/MemGate-0.8B-FP8](https://huggingface.co/suifei/MemGate-0.8B-FP8) | FP8 E4M3 block-wise **safetensors** (1.1 GiB, vLLM-native, Qwen official recipe) |
+| [suifei/MemGate-0.8B-NVFP4](https://huggingface.co/suifei/MemGate-0.8B-NVFP4) | NVFP4 **safetensors** (1.0 GiB, modelopt format) |
 | [suifei/MemGate-0.8B-MLX](https://huggingface.co/suifei/MemGate-0.8B-MLX) | MLX bf16 (Apple Silicon) |
 
 ## Architecture
