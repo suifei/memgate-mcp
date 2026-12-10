@@ -51,7 +51,9 @@ Three engineering details baked into `memory_mcp.py`:
 - **Mixed zh/en BM25 retrieval** (zero dependencies) — CJK bigram + English token BM25, because SQLite FTS5 splits Chinese two-character words poorly; < 3 ms over thousands of memories. Consolidation pads the top-10 candidate pool with recent memories so cross-phrasing UPDATE/DELETE still hits.
 - **SQLite WAL** — multiple Claude Code windows read/write concurrently without "database is locked".
 
-Tools: `memory_recall` (retrieve) / `memory_consolidate` (dialogue → 0.8B decision → persist) / `memory_list` / `memory_delete`.
+Production hardening beyond the prototype: hybrid retrieval (BM25 + ONNX BGE vectors fused by RRF, Ebbinghaus time decay, access-frequency boost, pinned rules) · semantic dedup gate (cosine ≥ 0.92 → refresh the old entry instead of a duplicate ADD) · soft delete + full audit log (`memory_history`) + one-click rollback — LLM missteps auto-append to `bad_cases.jsonl` as free v2 finetuning data · TTL expiry · markdown/json export.
+
+Tools: `memory_recall` / `memory_consolidate` (dedup + audit built in) / `memory_pin` (manual pinned rule, bypasses the model) / `memory_list` / `memory_delete` (soft) / `memory_history` / `memory_rollback` / `memory_export`. HTTP mode additionally serves the same engine as REST: `/health`, `/api/stats`, `/api/memories`, `/api/recall`, `/api/consolidate`.
 
 ## Quick Start
 
@@ -78,8 +80,10 @@ FP8/NVFP4 quantization needs a small `llama-quantize` patch: upstream loads weig
 ### 2. Dependencies (no PyTorch, no heavy vector DB)
 
 ```bash
-pip install "mcp>=1.2.0" openai
+pip install -U "mcp>=1.9.0" openai numpy fastembed uvicorn starlette
 ```
+
+First run downloads the CPU ONNX embedding model `BAAI/bge-small-zh-v1.5` (~35 MB from HF; in slow regions `export HF_ENDPOINT=https://hf-mirror.com`). Fully offline or minimal setup? It degrades gracefully: `MEMORY_DISABLE_EMBED=1`, or a failed download, falls back to BM25-only — no crash.
 
 Note: mcp 2.x renamed `FastMCP` → `MCPServer` (`from mcp.server.mcpserver import MCPServer`). This repo is adapted for 2.x; on mcp 1.x swap the import back to `mcp.server.fastmcp`.
 
@@ -107,8 +111,14 @@ Without rules Claude forgets to use the tools. Append:
 **Rule of thumb: one person, one machine → local. Multiple devices / team / several self-built agents → shared server.**
 
 - **Local dev machine (Mac/Windows)** — the default for personal use: `memory_mcp.py` and `llama-server` on the same box. Each Claude Code window spawns only a light Python shell (< 100 MB); inference goes through local :8091. ~1 GB RAM total, 0 VRAM, nothing remote touched. On Mac keep `-ngl 0` (measured faster).
-- **Shared Linux server** — to serve the MCP over LAN / to multiple self-built Python agents, change the last line of `memory_mcp.py` to `mcp.run(transport="streamable-http")`: it becomes a standalone HTTP MCP hub. Run `llama-server -ngl 0` on the same host (co-located with vLLM, no VRAM); clients point `MEMORY_LLM_URL` at the server. Multi-project isolation is a DB `project_id` column + `global` namespace — the model is universal, projects never bleed into each other.
-- Env overrides: `MEMORY_DB_PATH` / `MEMORY_LLM_URL` / `MEMORY_LLM_MODEL` / `MEMORY_LLM_KEY` (defaults: `http://127.0.0.1:8091/v1`, `memory-agent-0.8b`).
+- **Shared Linux server** — built-in HTTP transport, no code edits: `MEMORY_AUTH_TOKEN=<secret> python3 memory_mcp.py --transport http --port 8092 --reindex` starts a standalone hub — streamable-http MCP at `/mcp` (Bearer auth via a native ASGI middleware that doesn't break SSE) plus the REST API. `llama-server -ngl 0` runs on the same host (co-located with vLLM, no VRAM). Any client machine joins with:
+
+  ```bash
+  claude mcp add --scope user --transport http memgate http://<server>:8092/mcp --header "Authorization: Bearer <secret>"
+  ```
+
+  Multi-project isolation is a DB `project_id` column + `global` namespace — the model is universal, projects never bleed into each other. For public-internet exposure put Nginx/Caddy HTTPS or Tailscale/WireGuard in front.
+- Env overrides: `MEMORY_DATA_DIR` / `MEMORY_DB_PATH` / `MEMORY_BAD_CASES` / `MEMORY_LLM_URL` / `MEMORY_LLM_MODEL` / `MEMORY_LLM_KEY` / `MEMORY_EMBED_MODEL` / `MEMORY_DISABLE_EMBED` / `MEMORY_DEDUP_THRESHOLD` / `MEMORY_HALF_LIFE_DAYS` / `MEMORY_HTTP_HOST` / `MEMORY_HTTP_PORT` / `MEMORY_AUTH_TOKEN` (defaults: data dir `~/.local/share/memgate-mcp`, LLM `http://127.0.0.1:8091/v1` + `memory-agent-0.8b`, HTTP `0.0.0.0:8092`).
 
 ### Ollama fallback (skip the llama.cpp build)
 
@@ -188,7 +198,7 @@ Apache-2.0
 - **中英混合 BM25 召回**（零依赖）：SQLite FTS5 对中文两字词分词极差，故用纯 Python 实现 CJK Bigram + 英文词元 BM25，几千条记忆检索 < 3ms；consolidate 时用最近记忆补足 Top-10 候选池，保证跨表述的 UPDATE/DELETE 也能命中
 - **SQLite WAL 模式**：多个 Claude Code 窗口并发读写，不会 database is locked
 
-MCP 工具：`memory_recall`（检索）/ `memory_consolidate`（对话→0.8B 判断→落库）/ `memory_list` / `memory_delete`。
+MCP 工具：`memory_recall`（混合检索）/ `memory_consolidate`（对话→0.8B 判断→落库，内置语义防重+审计）/ `memory_pin`（手动置顶，绕过模型）/ `memory_list` / `memory_delete`（软删除）/ `memory_history` / `memory_rollback`（一键回滚；LLM 误操作自动进 `bad_cases.jsonl` 攒 v2 训练集）/ `memory_export`（markdown/json）。HTTP 模式同端口另暴露 REST：`/health`、`/api/stats`、`/api/memories`、`/api/recall`、`/api/consolidate`。
 
 ### 快速开始
 
@@ -203,7 +213,7 @@ llama-server -m memory-0.8b-q8_0.gguf \
 
 Apple Silicon Mac 可去掉 `-ngl 0` 走 Metal，**但实测** 0.8B 小模型纯 CPU 在 M 系上反而快 46%（93.5 vs 64.2 tok/s，GPU 核函数启动开销占主导）——建议 Mac 也保持 `-ngl 0`。llama.cpp 需较新 master 分支（旧版无 qwen35 架构）；FP8/NVFP4 量化需给 `llama-quantize` 打 weight-scale 计算补丁。
 
-**2. 依赖**（零 PyTorch、零重型向量库）：`pip install "mcp>=1.2.0" openai`（mcp 2.x 已适配 `MCPServer`，见上）。
+**2. 依赖**（零 PyTorch、零重型向量库）：`pip install -U "mcp>=1.9.0" openai numpy fastembed uvicorn starlette`。首次运行自动下载 CPU ONNX 向量模型 `BAAI/bge-small-zh-v1.5`（~35MB；海外慢设 `export HF_ENDPOINT=https://hf-mirror.com`）；彻底离线或 `MEMORY_DISABLE_EMBED=1` 时优雅降级为纯 BM25，不崩溃。（mcp 2.x 已适配 `MCPServer`，见上。）
 
 **3. 一键接入 Claude Code**（所有项目目录都能用）：
 
@@ -220,8 +230,8 @@ claude mcp add --scope user memory-hub -- python3 /绝对路径/memory_mcp.py
 **判断标准：单人单机 → 本地开发机；多设备 / 团队 / 多个自写 Agent → Linux 服务器共享。**
 
 - **本地开发机（Mac/Windows）**——个人使用的默认推荐：`memory_mcp.py` 与 `llama-server` 同机。每个 Claude Code 窗口只拉起一个极轻量 Python 壳子进程（<100MB），推理统一走本机 8091；总占用 ~1GB 内存、0 显存，不碰任何远程资源。
-- **Linux 服务器共享**：要给局域网多台设备 / 多个自写 Python Agent 共用，把 `memory_mcp.py` 最后一行改成 `mcp.run(transport="streamable-http")`，即变成独立 HTTP MCP 中心服务；`llama-server -ngl 0` 部署在同机（与 vLLM 共存不碰显存），客户端把 `MEMORY_LLM_URL` 指向服务器即可。多项目隔离靠数据库 `project_id` 字段 + `global` 命名空间，模型跨项目通用。
-- 环境变量：`MEMORY_DB_PATH` / `MEMORY_LLM_URL` / `MEMORY_LLM_MODEL` / `MEMORY_LLM_KEY`。
+- **Linux 服务器共享**：内置 HTTP 传输、零改码——`MEMORY_AUTH_TOKEN=<密钥> python3 memory_mcp.py --transport http --port 8092 --reindex` 即成独立中心服务：`/mcp` 走 streamable-http MCP（原生 ASGI Bearer 中间件鉴权，不破坏 SSE 流），同端口另有 REST API；`llama-server -ngl 0` 部署在同机（与 vLLM 共存不碰显存）。任意开发机一键接入：`claude mcp add --scope user --transport http memgate http://<服务器IP>:8092/mcp --header "Authorization: Bearer <密钥>"`。公网访问建议前置 Nginx/Caddy HTTPS 或 Tailscale/WireGuard。多项目隔离靠数据库 `project_id` 字段 + `global` 命名空间，模型跨项目通用。
+- 环境变量：`MEMORY_DATA_DIR`（默认 `~/.local/share/memgate-mcp`）/ `MEMORY_DB_PATH` / `MEMORY_BAD_CASES` / `MEMORY_LLM_URL` / `MEMORY_LLM_MODEL` / `MEMORY_LLM_KEY` / `MEMORY_EMBED_MODEL` / `MEMORY_DISABLE_EMBED` / `MEMORY_DEDUP_THRESHOLD`（默认 0.92）/ `MEMORY_HALF_LIFE_DAYS`（默认 60）/ `MEMORY_HTTP_HOST` / `MEMORY_HTTP_PORT`（默认 8092）/ `MEMORY_AUTH_TOKEN`。
 
 **备用懒人方案（Ollama）**：不想编译 llama.cpp？Modelfile 导入 GGUF 加一行 `PARAMETER num_gpu 0` 挂 CPU，监听 11434，`MEMORY_LLM_URL` 改成 `http://127.0.0.1:11434/v1` 即可。
 
