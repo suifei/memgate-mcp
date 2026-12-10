@@ -127,6 +127,29 @@ Without rules Claude forgets to use the tools. Append:
 - **Don't call `memory_consolidate` for chit-chat or transient error chasing** (the 0.8B filters noise anyway, but restraint saves time).
 ```
 
+## Multi-agent support (minimum wheels)
+
+One memory center — SQLite DB + the 8091 inference backend — shared by every agent on the machine. No per-agent adapters: each integration is a standard MCP registration, an existing compatibility layer, or the built-in CLI.
+
+| Agent | Integration | Status |
+|---|---|---|
+| **Claude Code** | MCP (user scope) + Stop-hook auto-consolidation (`hooks/memory_stop.py`) | ✅ live |
+| **Codex CLI / ChatGPT.app** | `codex mcp add memory-hub -- python3 …/memory_mcp.py` + rules in global `~/.codex/AGENTS.md` | ✅ live |
+| **Grok Build** | `grok mcp add memory-hub python3 …/memory_mcp.py` + shares `~/.codex/AGENTS.md` (symlink) | ✅ live |
+| **dsh** | its Claude-hooks plugin reads `~/.claude/settings.json` → Stop-hook auto-consolidation works with zero extra work | ✅ by plugin |
+| **ZCode** | Claude-compatible plugin `.mcp.json` convention — register per workspace when needed | 📋 documented |
+| **MiniMax / any shell agent** | zero-config: `python3 memory_mcp.py remember/recall …` CLI, or HTTP transport + REST API | ✅ documented |
+
+### Auto-consolidation (Claude Code)
+
+A `Stop` hook fires after every finished turn: it extracts the last 3 exchanges from the session transcript, throttles to one run per 90 s, skips dialogs under 40 chars, and hands the rest to a **detached background worker** — the 0.8B gate decides ADD / UPDATE / DELETE / nothing (a chit-chat turn costs one cheap inference and lands as `{"ops":[]}`). The hook itself exits in <1 s and never blocks the loop. Mistakes are one `memory_rollback` away and auto-log to `bad_cases.jsonl` for v2 finetuning.
+
+```bash
+# Universal shell fallback (any agent that can run a command)
+python3 /path/to/memory_mcp.py remember "User: …\nAssistant: …" --project <repo-name>
+python3 /path/to/memory_mcp.py recall "query" --project <repo-name>
+```
+
 ## Deployment: local dev machine or shared Linux server?
 
 **Rule of thumb: one person, one machine → local. Multiple devices / team / several self-built agents → shared server.**
@@ -260,6 +283,21 @@ claude mcp add --scope user memory-hub -- python3 /绝对路径/memory_mcp.py
 运行 `claude mcp list` 看到 memory-hub 状态为 connected 即可。
 
 **4. 在全局 `~/.claude/CLAUDE.md` 里加触发规则**（英文版的 "Long-term memory protocol" 三条），否则 Claude 容易忘了用。
+
+### 多 Agent 支持（最小代价，不造轮子）
+
+一个记忆中心（SQLite + 8091 推理后端）被本机所有 agent 共享——每家的接入都是标准 MCP 注册、现成兼容层或内置 CLI，零适配层：
+
+| Agent | 接入方式 | 状态 |
+|---|---|---|
+| **Claude Code** | MCP（user 级）+ Stop hook 自动记账（`hooks/memory_stop.py`） | ✅ 已上线 |
+| **Codex CLI / ChatGPT.app** | `codex mcp add memory-hub -- python3 …/memory_mcp.py` + 全局 `~/.codex/AGENTS.md` 规则 | ✅ 已上线 |
+| **Grok Build** | `grok mcp add memory-hub python3 …/memory_mcp.py` + symlink 共享 `~/.codex/AGENTS.md` | ✅ 已上线 |
+| **dsh** | 其 Claude-hooks 插件读 `~/.claude/settings.json` → Stop hook 自动记账零成本生效 | ✅ 插件覆盖 |
+| **ZCode** | Claude 兼容的插件 `.mcp.json` 约定——按需在 workspace 注册 | 📋 文档化 |
+| **MiniMax / 任意 shell agent** | 零配置：`python3 memory_mcp.py remember/recall …` CLI，或 HTTP 传输 + REST | ✅ 文档化 |
+
+**自动记账（Claude Code）**：每轮回复结束的 Stop hook 从 transcript 提取最近 3 组对话，90 秒节流、<40 字符跳过，交给**分离式后台 worker**——0.8B 闸门自行判定 ADD/UPDATE/DELETE/忽略（闲聊轮一次廉价推理即 `{"ops":[]}`）。hook 本体 <1s 退出不阻塞主循环；误记一次 `memory_rollback` 撤销并自动进 `bad_cases.jsonl`。
 
 ### 部署形态：本地开发机，还是 Linux 服务器共享？
 

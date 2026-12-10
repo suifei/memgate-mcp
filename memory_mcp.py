@@ -838,7 +838,18 @@ def main():
     parser.add_argument("--host", default=HTTP_HOST)
     parser.add_argument("--port", type=int, default=HTTP_PORT)
     parser.add_argument("--reindex", action="store_true", help="启动前自动为历史记忆补算向量")
+    parser.add_argument("action", nargs="?", choices=["remember", "recall"],
+                        help="一次性 CLI 兜底（任何有 shell 的 agent）：remember <对话> / recall <查询>")
+    parser.add_argument("text", nargs="?", help="remember 的对话文本 / recall 的查询词")
+    parser.add_argument("--project", default="global", help="project_id（默认 global）")
     args = parser.parse_args()
+
+    if args.action:
+        if args.action == "remember":
+            print(json.dumps(do_consolidate(args.text or "", args.project), ensure_ascii=False))
+        else:
+            print(json.dumps(store.search(args.text or "", [args.project], top_k=8), ensure_ascii=False, indent=2))
+        return
 
     if args.reindex:
         n = store.backfill_embeddings()
