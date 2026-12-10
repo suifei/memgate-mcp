@@ -184,7 +184,9 @@ memgate-mcp/
 ├── pyproject.toml         # deps: mcp, openai
 ├── memory_mcp.py          # local MCP service
 └── training/
-    └── train_memory.py    # full Colab pipeline: seed distill → SFT → 200-sample eval → HF upload
+    ├── distill_data.py    # teacher distillation → 3k SFT samples (secrets via env)
+    ├── train_sft.py       # Colab full SFT + model card + HF upload
+    └── eval_memory.py     # 200-sample automated eval (8 metrics + bad cases)
 ```
 
 Running `training/train_memory.py` (Colab or locally) requires `TEACHER_API_KEY`; optional overrides `TEACHER_BASE_URL` / `TEACHER_MODEL` for the teacher vLLM endpoint (default `http://localhost:8000/v1`); the upload stage reads `HF_TOKEN`.

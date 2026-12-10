@@ -20,7 +20,8 @@ import tempfile
 import time
 from pathlib import Path
 
-MEMGATE_DIR = "/Users/suifei/works/memgate"
+# 仓库根 = 本脚本上级目录（hooks/memory_stop.py）——克隆到哪都能跑，无本机硬编码
+MEMGATE_DIR = str(Path(__file__).resolve().parents[1])
 STAMP = Path.home() / ".local/share/memgate-mcp/.last_auto_consolidate"
 THROTTLE_SEC = 90
 MIN_DIALOG_CHARS = 40
