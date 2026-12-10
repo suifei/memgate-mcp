@@ -172,6 +172,8 @@ Make sure to disable thinking mode (`enable_thinking=False`) and use `temperatur
 - **GitHub**: [suifei/memgate-mcp](https://github.com/suifei/memgate-mcp) — memory_mcp.py local MCP memory server (stdio/HTTP) + Colab training pipeline
 - **Quantized derivatives**: [GGUF Q8_0/Q4_K_M](https://huggingface.co/suifei/MemGate-0.8B-GGUF) · [FP8](https://huggingface.co/suifei/MemGate-0.8B-FP8) · [NVFP4](https://huggingface.co/suifei/MemGate-0.8B-NVFP4) · [MLX](https://huggingface.co/suifei/MemGate-0.8B-MLX)
 
+On a 30-question English LongMemEval Oracle sample, MemGate answered **13/30** correctly and append-only RAG answered **23/30**. Knowledge updates were 1/10 versus 7/10. Both systems correctly abstained on 10/10 unanswerable questions. Mean reader input fell from 2,854 to 227 tokens. The reader and judge were Qwen4-35B-A3B-FP8. [Sample, scoring and per-question outcomes](https://github.com/suifei/memgate-mcp/blob/main/benchmarks/results/longmemeval_oracle.md)
+
 ## Inference contract
 
 Pass the following text as the **system message**, preserving the Chinese delimiters and operation names.

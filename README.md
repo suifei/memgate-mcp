@@ -18,6 +18,8 @@ In this scripted run, MemGate blocked writes on 22/22 noise turns and used 82.3%
 
 The 100-turn repetition test retained five active items and blocked writes on 93/93 noise turns. Full context, append-only RAG and MemGate each passed 6/6 tasks. [100-turn results](benchmarks/results/ab_stress_100.md)
 
+On a 30-question English LongMemEval Oracle sample, MemGate answered **13/30** correctly and append-only RAG answered **23/30**. Knowledge updates were 1/10 versus 7/10. Both systems correctly abstained on 10/10 unanswerable questions. Mean reader input fell from 2,854 to 227 tokens. The reader and judge were Qwen4-35B-A3B-FP8. [Sample, scoring and per-question outcomes](benchmarks/results/longmemeval_oracle.md)
+
 ![Accelerated replay of gate actions and the four-arm comparison](benchmarks/results/stress-demo.gif)
 
 ## Benchmark (200 held-out validation samples)
@@ -237,6 +239,8 @@ Apache-2.0
 模型决定增删改，SQLite 保存记忆文本。写入新记忆无需重新训练。
 
 在 29 轮中文对话后的 6 道冷启动任务中，无记忆、全量历史、追加式 RAG、MemGate 分别通过 1、5、5、6 题。MemGate 拦截了 22/22 轮噪声，保留 5 条活跃记忆，Reader 平均输入 285.7 tokens，比全量历史少 82.3%。[逐题答案与规则](benchmarks/results/ab_stress_report.md) · [复现命令](benchmarks/README.md)
+
+英文 LongMemEval Oracle 抽样 30 题，MemGate 答对 13 题，追加式 RAG 答对 23 题。两组拒答题都是 10/10，知识更新分别为 1/10 和 7/10。[公开样本逐题结果](benchmarks/results/longmemeval_oracle.md)
 
 ### Benchmark（200 条留出验证）
 
