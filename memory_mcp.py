@@ -678,6 +678,8 @@ def consolidate_into(store: MemoryStore, llm_client: OpenAI, model: str, dialog:
         raw = (resp.choices[0].message.content or "").strip()
         raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw)
         ops = json.loads(raw).get("ops", [])
+    except json.JSONDecodeError as e:
+        return {"ok": False, "error": str(e), "error_type": "invalid_json"}
     except Exception as e:
         print(f"[memgate] LLM error: {e}", file=sys.stderr)
         return {"ok": False, "error": str(e)}

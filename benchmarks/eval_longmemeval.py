@@ -15,10 +15,10 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import tempfile
 import time
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Optional
 
@@ -26,7 +26,7 @@ from huggingface_hub import hf_hub_download
 from openai import OpenAI
 from tqdm import tqdm
 
-from bench_common import ROOT_DIR, consolidate_window, mm, prompt_tokens
+from bench_common import InvalidGateJSON, ROOT_DIR, consolidate_window, mm, prompt_tokens
 
 
 
@@ -171,6 +171,7 @@ def eval_mode(
     judge_model: str,
     cache_file: Path,
     top_k: int,
+    jobs: int,
 ) -> list[dict]:
     # 读取断点续跑缓存
     done_map = {}
@@ -182,15 +183,10 @@ def eval_mode(
                     done_map[rec["question_id"]] = rec
         print(f"[{mode}] Resumed {len(done_map)} completed questions from {cache_file.name}")
 
-    results = []
     cache_file.parent.mkdir(parents=True, exist_ok=True)
 
-    for item in tqdm(samples, desc=f"LongMemEval [{mode}]"):
+    def evaluate(item):
         qid = str(item["question_id"])
-        if qid in done_map:
-            results.append(done_map[qid])
-            continue
-
         cat = get_category(item)
         q_text = item["question"]
         q_date = str(item.get("question_date", ""))
@@ -200,6 +196,7 @@ def eval_mode(
 
         t0 = time.perf_counter()
         windows = list(iter_session_windows(sessions, dates, pairs_per_window=2))
+        invalid_windows = []
         stored_count = 0
         hits = []
 
@@ -207,11 +204,16 @@ def eval_mode(
             with tempfile.TemporaryDirectory(prefix=f"lme_{mode}_") as td:
                 store = mm.MemoryStore(Path(td) / "mem.db", embedder)
                 proj = qid
-                for w in windows:
+                for index, w in enumerate(windows, start=1):
                     if mode == "naive-rag":
                         store.upsert_manual(project_id=proj, content=w, mem_type="fact", pinned=False)
                     else:
-                        consolidate_window(store, gate_client, gate_model, w, proj)
+                        try:
+                            consolidate_window(store, gate_client, gate_model, w, proj)
+                        except InvalidGateJSON:
+                            # Production returns an unsuccessful write. Keep the unmodified store,
+                            # count the failure and still grade the downstream answer.
+                            invalid_windows.append(index)
                 stored_count = store.stats()["active_memories"]
                 hits = store.search(q_text, project_ids=[proj], top_k=top_k, pad_recent=False, touch_access=False)
 
@@ -219,8 +221,9 @@ def eval_mode(
         correct = judge_answer(judge_client, judge_model, cat, q_text, gold, pred)
         elapsed_s = round(time.perf_counter() - t0, 2)
 
-        rec = {
+        return {
             "mode": mode,
+            "invalid_json_windows": invalid_windows,
             "question_id": qid,
             "category": cat,
             "correct": correct,
@@ -232,11 +235,19 @@ def eval_mode(
             "gold": gold,
             "pred": pred,
         }
-        with open(cache_file, "a", encoding="utf-8") as cf:
-            cf.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        results.append(rec)
-
-    return results
+    pending = [item for item in samples if str(item["question_id"]) not in done_map]
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = [pool.submit(evaluate, item) for item in pending]
+        try:
+            for future in tqdm(as_completed(futures), total=len(futures), desc=f"LongMemEval [{mode}]"):
+                rec = future.result()
+                with cache_file.open("a", encoding="utf-8") as cf:
+                    cf.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                done_map[rec["question_id"]] = rec
+        finally:
+            for future in futures:
+                future.cancel()
+    return [done_map[str(item["question_id"])] for item in samples]
 
 
 def main():
@@ -246,6 +257,7 @@ def main():
     p.add_argument("--types", default="knowledge-update,abstention,single-session-preference", help="逗号分隔类别，留空表示全部类别")
     p.add_argument("--limit", type=int, default=30, help="抽样题数（0 表示全量跑）")
     p.add_argument("--modes", default="naive-rag,memgate", help="可选: no-memory,naive-rag,memgate")
+    p.add_argument("--jobs", type=int, default=1, help="Concurrent independent questions; windows stay sequential within each store")
     p.add_argument("--top-k", type=int, default=8)
 
     p.add_argument("--gate-url", default=os.environ.get("MEMORY_LLM_URL", "http://127.0.0.1:8091/v1"))
@@ -269,7 +281,7 @@ def main():
     print(f"[Data] Selected {len(samples)} questions | categories: {sorted({get_category(s) for s in samples})}")
 
     embedder = mm.LocalEmbedder(mm.EMBED_MODEL, disabled=mm.DISABLE_EMBED)
-    if not samples or args.limit < 0 or args.top_k < 1:
+    if not samples or args.limit < 0 or args.top_k < 1 or args.jobs < 1:
         p.error("Check --types, --limit and --top-k: a nonempty sample is required")
     gate_client = OpenAI(base_url=args.gate_url, api_key=args.gate_key)
     reader_client = OpenAI(base_url=args.reader_url, api_key=args.reader_key)
@@ -311,6 +323,7 @@ def main():
             judge_model=judge_model,
             cache_file=cache_file,
             top_k=args.top_k,
+            jobs=args.jobs,
         )
 
     # 汇总 Markdown 报告
@@ -350,6 +363,15 @@ def main():
                 cells.append(f"{c/len(sub):.1%} ({c}/{len(sub)})")
         md.append(f"| `{cat}` | " + " | ".join(cells) + " |")
 
+    if "memgate" in all_runs:
+        gate_runs = all_runs["memgate"]
+        errors = sum(len(r["invalid_json_windows"]) for r in gate_runs)
+        total_windows = sum(r["windows_in"] for r in gate_runs)
+        md.append(f"\nInvalid gate JSON: {errors}/{total_windows} windows. Each failed write left the store unchanged. All questions were scored.")
+    if {"naive-rag", "memgate"} <= all_runs.keys():
+        baseline = sum(r["prompt_tokens"] for r in all_runs["naive-rag"])
+        gated = sum(r["prompt_tokens"] for r in all_runs["memgate"])
+        md.append(f"\nReader input token reduction against append-only RAG: {1 - gated/baseline:.1%}.")
     md.extend(["", "## Per-question results", "", "| ID | Category | " + " | ".join(modes) + " |", "|---|---|" + "---|" * len(modes)])
     for i, sample in enumerate(samples):
         marks = ["pass" if all_runs[m][i]["correct"] else "fail" for m in modes]

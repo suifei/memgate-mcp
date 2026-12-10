@@ -16,6 +16,8 @@
 
 In this scripted run, MemGate blocked writes on 22/22 noise turns and used 82.3% fewer reader input tokens than full context. Append-only RAG selected the superseded FastAPI stack for the health endpoint. All four arms used the same Qwen4-35B reader. [Answers and rules](benchmarks/results/ab_stress_report.md) · [Reproduce](benchmarks/README.md)
 
+The 100-turn repetition test retained five active items and blocked writes on 93/93 noise turns. Full context, append-only RAG and MemGate each passed 6/6 tasks. [100-turn results](benchmarks/results/ab_stress_100.md)
+
 ![Accelerated replay of gate actions and the four-arm comparison](benchmarks/results/stress-demo.gif)
 
 ## Benchmark (200 held-out validation samples)

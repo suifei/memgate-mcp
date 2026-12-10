@@ -17,8 +17,14 @@ with patch.dict(os.environ, {
     import memory_mcp as mm
 
 
+class InvalidGateJSON(ValueError):
+    pass
+
+
 def consolidate_window(store, client, model, dialog, project_id):
     result = mm.consolidate_into(store, client, model, dialog, project_id)
+    if result.get("error_type") == "invalid_json":
+        raise InvalidGateJSON(result["error"])
     if not result["ok"]:
         raise RuntimeError(result["error"])
     return result["applied"]
