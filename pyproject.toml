@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "memgate-mcp"
+version = "1.0.0"
+description = "Local agent long-term memory MCP service powered by MemGate-0.8B — a 0.8B memory-gate model emitting strict ADD/UPDATE/DELETE JSON over SQLite + local llama-server"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+authors = [{ name = "flynn" }]
+keywords = ["mcp", "agent-memory", "llama.cpp", "qwen", "sqlite", "local-llm"]
+dependencies = [
+    "mcp>=1.2.0",
+    "openai>=1.14",
+]
+
+[project.urls]
+Homepage = "https://github.com/suifei/memgate-mcp"
+Model = "https://huggingface.co/suifei/MemGate-0.8B"
+
+[project.scripts]
+memgate-mcp = "memory_mcp:mcp.run"
+
+[tool.setuptools]
+py-modules = ["memory_mcp"]

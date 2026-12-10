@@ -1,0 +1,231 @@
+# MemGate — Agent Long-Term Memory Gate
+
+<a id="english"></a>
+[English](#english) | [中文](#chinese)
+
+**MemGate** ("记忆闸门", Memory Gate) is a **0.8B** agent long-term-memory controller fine-tuned from [Qwen/Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B-Base). Given [existing memories] + [latest dialogue], it emits strict JSON ops — `ADD` / `UPDATE` / `DELETE` / `NOOP` — acting as the "librarian" of a local MCP memory service. You train the librarian, not the notebook: the weights only ever decide insert/update/delete (~50 ms per call, frozen after training), while the memories themselves live in SQLite with real-time reads/writes — **new memories never require retraining**.
+
+Headline numbers: **100% noise interception** (chit-chat never pollutes memory) · **precise ADD/UPDATE/DELETE dispatch** · 100% valid-JSON rate · 0% hallucinated `target_id`.
+
+## Benchmark (200 held-out validation samples)
+
+| Metric | Qwen3.5-0.8B (baseline) | MemGate-0.8B (v1) |
+| :--- | :---: | :---: |
+| Valid JSON rate | 45.5% | **100.0%** |
+| Strict schema compliance | 45.5% | **100.0%** |
+| Hallucinated `target_id` rate | 0.5% | **0.0%** |
+| NOOP interception (anti-pollution) | 35.4% | **100.0%** |
+| Miss rate (false negative) | 3.3% | **0.8%** |
+| UPDATE/DELETE `target_id` F1 | 31.0% | **73.4%** |
+
+## Weights (Hugging Face)
+
+| Repo | Contents |
+| :--- | :--- |
+| [suifei/MemGate-0.8B](https://huggingface.co/suifei/MemGate-0.8B) | safetensors source weights (Apache-2.0) |
+| [suifei/MemGate-0.8B-GGUF](https://huggingface.co/suifei/MemGate-0.8B-GGUF) | Q8_0 (774 MiB, recommended) / Q4_K_M (510 MiB) |
+| [suifei/MemGate-0.8B-FP8](https://huggingface.co/suifei/MemGate-0.8B-FP8) | FP8 E4M3 (746 MiB, per-output-channel scales) |
+| [suifei/MemGate-0.8B-NVFP4](https://huggingface.co/suifei/MemGate-0.8B-NVFP4) | NVFP4 (538 MiB) |
+| [suifei/MemGate-0.8B-MLX](https://huggingface.co/suifei/MemGate-0.8B-MLX) | MLX bf16 (Apple Silicon) |
+
+## Architecture
+
+A decoupled three-tier design — it avoids the classic pitfall of loading model weights inside the MCP stdio script:
+
+```
+[Claude Code / any MCP agent] (multiple windows OK)
+            │  MCP (stdio)
+            ▼
+  [memory_mcp.py (ultra-light Python shell)]  ◄──►  [SQLite WAL (multi-project isolation)]
+            │  HTTP (127.0.0.1:8091)
+            ▼
+  [llama-server resident (pure CPU / Metal)]
+     └─ MemGate GGUF Q8_0 (~1 GB RAM, 0 VRAM)
+```
+
+Loading the model in-process would cost you: ① one subprocess per terminal window → 3× memory; ② cold-start on every new session → MCP handshake timeouts; ③ a single C++ log line on stdout → corrupted JSON-RPC stream.
+
+Three engineering details baked into `memory_mcp.py`:
+
+- **ID alias mapping** — SQLite autoincrement PKs ↔ `m_01`~`m_10` fed to the model (strictly aligned with the training-time ID distribution), mapped back to real PKs before writing. Keeps `target_id` accuracy at its ceiling.
+- **Mixed zh/en BM25 retrieval** (zero dependencies) — CJK bigram + English token BM25, because SQLite FTS5 splits Chinese two-character words poorly; < 3 ms over thousands of memories. Consolidation pads the top-10 candidate pool with recent memories so cross-phrasing UPDATE/DELETE still hits.
+- **SQLite WAL** — multiple Claude Code windows read/write concurrently without "database is locked".
+
+Tools: `memory_recall` (retrieve) / `memory_consolidate` (dialogue → 0.8B decision → persist) / `memory_list` / `memory_delete`.
+
+## Quick Start
+
+### 1. Resident inference server (llama-server, zero VRAM)
+
+```bash
+# Linux server (co-located with vLLM without touching GPU: -ngl 0 pins pure CPU)
+llama-server -m memory-0.8b-q8_0.gguf \
+  --host 127.0.0.1 --port 8091 -ngl 0 -c 8192 -t 4 \
+  --alias memory-agent-0.8b
+```
+
+On Apple Silicon you may drop `-ngl 0` for Metal — **but measured**: at 0.8B, pure CPU is actually faster on M-series chips (same prompt: **93.5 vs 64.2 tok/s**; GPU kernel-launch overhead dominates at this size). Keep `-ngl 0` on Mac; only consider Metal at ≥7B or when concurrent prefill becomes the bottleneck.
+
+Build llama.cpp from a recent master (Qwen3.5's hybrid linear attention needs it; older releases/brew lack the `qwen35` arch):
+
+```bash
+git clone --depth 1 https://github.com/ggml-org/llama.cpp.git
+cd llama.cpp && cmake -B build && cmake --build build -j --target llama-server
+```
+
+FP8/NVFP4 quantization needs a small `llama-quantize` patch: upstream loads weight scales but never computes them.
+
+### 2. Dependencies (no PyTorch, no heavy vector DB)
+
+```bash
+pip install "mcp>=1.2.0" openai
+```
+
+Note: mcp 2.x renamed `FastMCP` → `MCPServer` (`from mcp.server.mcpserver import MCPServer`). This repo is adapted for 2.x; on mcp 1.x swap the import back to `mcp.server.fastmcp`.
+
+### 3. Wire into Claude Code (one command, all projects)
+
+```bash
+claude mcp add --scope user memory-hub -- python3 /absolute/path/memory_mcp.py
+```
+
+Then `claude mcp list` should show memory-hub as **✔ Connected**.
+
+### 4. Trigger rules in your global `~/.claude/CLAUDE.md`
+
+Without rules Claude forgets to use the tools. Append:
+
+```markdown
+## Long-term memory protocol (memory-hub MCP)
+- **Before picking up a new task**: call `memory_recall` (project_id = current git repo dir name, include_global=true) to load user preferences and past architecture decisions.
+- **When the user states a new preference, milestone change, architecture constraint, or overrides an old plan**: call `memory_consolidate` with the last 1–3 key turns verbatim (universal habits → project_id="global", project progress → repo name).
+- **Don't call `memory_consolidate` for chit-chat or transient error chasing** (the 0.8B filters noise anyway, but restraint saves time).
+```
+
+## Deployment: local dev machine or shared Linux server?
+
+**Rule of thumb: one person, one machine → local. Multiple devices / team / several self-built agents → shared server.**
+
+- **Local dev machine (Mac/Windows)** — the default for personal use: `memory_mcp.py` and `llama-server` on the same box. Each Claude Code window spawns only a light Python shell (< 100 MB); inference goes through local :8091. ~1 GB RAM total, 0 VRAM, nothing remote touched. On Mac keep `-ngl 0` (measured faster).
+- **Shared Linux server** — to serve the MCP over LAN / to multiple self-built Python agents, change the last line of `memory_mcp.py` to `mcp.run(transport="streamable-http")`: it becomes a standalone HTTP MCP hub. Run `llama-server -ngl 0` on the same host (co-located with vLLM, no VRAM); clients point `MEMORY_LLM_URL` at the server. Multi-project isolation is a DB `project_id` column + `global` namespace — the model is universal, projects never bleed into each other.
+- Env overrides: `MEMORY_DB_PATH` / `MEMORY_LLM_URL` / `MEMORY_LLM_MODEL` / `MEMORY_LLM_KEY` (defaults: `http://127.0.0.1:8091/v1`, `memory-agent-0.8b`).
+
+### Ollama fallback (skip the llama.cpp build)
+
+Import the GGUF via a Modelfile with `PARAMETER num_gpu 0` (CPU-only), listen on 11434, set `MEMORY_LLM_URL=http://127.0.0.1:11434/v1`.
+
+## Model contract (inference side, verbatim)
+
+- `temperature=0`, `max_tokens=384`, `enable_thinking=false` (via `chat_template_kwargs`), `response_format=json_schema`
+- SYSTEM_PROMPT identical to the training data (constant in `memory_mcp.py` — do not edit)
+- Existing memories use `m_01`~`m_10` aliases; ADD never carries `target_id`; NOOP emits `{"ops":[]}`
+
+## Repository layout
+
+```
+memgate-mcp/
+├── README.md              # this file
+├── LICENSE                # Apache-2.0
+├── .gitignore
+├── pyproject.toml         # deps: mcp, openai
+├── memory_mcp.py          # local MCP service
+└── training/              # (coming soon: distill_data.py, train_sft.py, eval_memory.py)
+```
+
+Weights, GGUFs and the local test environment (`models/`, `bin/`) never enter git — binaries live on HF, see `.gitignore`.
+
+## License
+
+Apache-2.0
+
+---
+
+<a id="chinese"></a>
+## 中文
+
+**MemGate**（"记忆闸门"）是微调自 [Qwen/Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B-Base) 的 **0.8B** agent 长期记忆管理模型：给定【已有记忆】+【最新对话】，输出严格 JSON 操作指令（`ADD` / `UPDATE` / `DELETE` / `NOOP`），作为本地 MCP 记忆服务的"记忆管理员"。
+
+训的是**管理员**，不是**笔记本**——模型权重只负责判断增删改（毫秒级推理，上线后固定），所有记忆文本存在 SQLite 里实时读写，新记忆永远不需要重新训练。最惊艳的指标：**100% 拦住废话污染**、**精准放行 ADD/UPDATE/DELETE**、100% JSON 合规、0% target_id 幻觉。
+
+### Benchmark（200 条留出验证）
+
+| 指标 | Qwen3.5-0.8B（基线） | MemGate-0.8B（v1） |
+| :--- | :---: | :---: |
+| 有效 JSON 率 | 45.5% | **100.0%** |
+| 严格 Schema 合规 | 45.5% | **100.0%** |
+| target_id 幻觉率 | 0.5% | **0.0%** |
+| NOOP 拦截（防污染） | 35.4% | **100.0%** |
+| 漏记率（False Negative） | 3.3% | **0.8%** |
+| UPDATE/DELETE target_id F1 | 31.0% | **73.4%** |
+
+### 权重（Hugging Face）
+
+见上方表格（主权重 + GGUF/FP8/NVFP4/MLX 四个衍生库）。
+
+### 架构
+
+解耦三件套——避开"MCP stdio 脚本内直接加载模型权重"的致命深坑：
+
+```
+[Claude Code / 任意 MCP Agent]（可同时开多个窗口）
+            │  MCP (stdio)
+            ▼
+  [memory_mcp.py（极轻量 Python 壳）]  ◄──►  [SQLite WAL 数据库（多项目隔离）]
+            │  HTTP (127.0.0.1:8091)
+            ▼
+  [llama-server 常驻后台进程（纯 CPU / Metal）]
+     └─ 加载 MemGate GGUF Q8_0（约 1GB 内存，0 显存）
+```
+
+进程内加载模型的三个坑：① 开 3 个终端窗口 = 3 个 MCP 子进程 = 内存翻 3 倍；② 每次新会话冷启动加载模型，极易触发 MCP 握手超时；③ C++ 推理引擎往 stdout 打一行日志，就冲毁了 MCP 的 JSON-RPC 协议。
+
+`memory_mcp.py` 内置三个针对微调模型的工程细节：
+
+- **ID 临时别名映射**：SQLite 自增主键 ↔ 喂给模型前重映射为 `m_01`~`m_10`（严格对齐训练期 ID 分布），执行完再映射回真实主键落库，把 target_id 准确率维持在最高水位
+- **中英混合 BM25 召回**（零依赖）：SQLite FTS5 对中文两字词分词极差，故用纯 Python 实现 CJK Bigram + 英文词元 BM25，几千条记忆检索 < 3ms；consolidate 时用最近记忆补足 Top-10 候选池，保证跨表述的 UPDATE/DELETE 也能命中
+- **SQLite WAL 模式**：多个 Claude Code 窗口并发读写，不会 database is locked
+
+MCP 工具：`memory_recall`（检索）/ `memory_consolidate`（对话→0.8B 判断→落库）/ `memory_list` / `memory_delete`。
+
+### 快速开始
+
+**1. 常驻推理服务**（llama-server，0 显存）：
+
+```bash
+# Linux 服务器（与 vLLM 同机但完全不碰 GPU：-ngl 0 锁死纯 CPU）
+llama-server -m memory-0.8b-q8_0.gguf \
+  --host 127.0.0.1 --port 8091 -ngl 0 -c 8192 -t 4 \
+  --alias memory-agent-0.8b
+```
+
+Apple Silicon Mac 可去掉 `-ngl 0` 走 Metal，**但实测** 0.8B 小模型纯 CPU 在 M 系上反而快 46%（93.5 vs 64.2 tok/s，GPU 核函数启动开销占主导）——建议 Mac 也保持 `-ngl 0`。llama.cpp 需较新 master 分支（旧版无 qwen35 架构）；FP8/NVFP4 量化需给 `llama-quantize` 打 weight-scale 计算补丁。
+
+**2. 依赖**（零 PyTorch、零重型向量库）：`pip install "mcp>=1.2.0" openai`（mcp 2.x 已适配 `MCPServer`，见上）。
+
+**3. 一键接入 Claude Code**（所有项目目录都能用）：
+
+```bash
+claude mcp add --scope user memory-hub -- python3 /绝对路径/memory_mcp.py
+```
+
+运行 `claude mcp list` 看到 memory-hub 状态为 connected 即可。
+
+**4. 在全局 `~/.claude/CLAUDE.md` 里加触发规则**（英文版的 "Long-term memory protocol" 三条），否则 Claude 容易忘了用。
+
+### 部署形态：本地开发机，还是 Linux 服务器共享？
+
+**判断标准：单人单机 → 本地开发机；多设备 / 团队 / 多个自写 Agent → Linux 服务器共享。**
+
+- **本地开发机（Mac/Windows）**——个人使用的默认推荐：`memory_mcp.py` 与 `llama-server` 同机。每个 Claude Code 窗口只拉起一个极轻量 Python 壳子进程（<100MB），推理统一走本机 8091；总占用 ~1GB 内存、0 显存，不碰任何远程资源。
+- **Linux 服务器共享**：要给局域网多台设备 / 多个自写 Python Agent 共用，把 `memory_mcp.py` 最后一行改成 `mcp.run(transport="streamable-http")`，即变成独立 HTTP MCP 中心服务；`llama-server -ngl 0` 部署在同机（与 vLLM 共存不碰显存），客户端把 `MEMORY_LLM_URL` 指向服务器即可。多项目隔离靠数据库 `project_id` 字段 + `global` 命名空间，模型跨项目通用。
+- 环境变量：`MEMORY_DB_PATH` / `MEMORY_LLM_URL` / `MEMORY_LLM_MODEL` / `MEMORY_LLM_KEY`。
+
+**备用懒人方案（Ollama）**：不想编译 llama.cpp？Modelfile 导入 GGUF 加一行 `PARAMETER num_gpu 0` 挂 CPU，监听 11434，`MEMORY_LLM_URL` 改成 `http://127.0.0.1:11434/v1` 即可。
+
+### 模型契约（推理侧必须逐字遵守）
+
+`temperature=0`、`max_tokens=384`、`enable_thinking=false`（经 `chat_template_kwargs`）、`response_format=json_schema`；SYSTEM_PROMPT 与训练逐字一致（勿改写）；已有记忆 ID 用 `m_01`~`m_10` 别名；ADD 禁带 target_id；无操作输出 `{"ops":[]}`。
+
+### License
+
+Apache-2.0

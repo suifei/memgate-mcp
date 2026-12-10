@@ -1,0 +1,31 @@
+# ===== Local-only toolchain: Qwen proxy launchers + guidance (never committed) =====
+/claude-qwen
+/codex-qwen
+/qwen_endpoint.py
+/claude_qwen_context.py
+/claude_qwen_terminal.py
+/CLAUDE.md
+/AGENTS.md
+
+# ===== Secrets & environment =====
+.env
+
+# ===== Local test environment (git-ignored) =====
+# models/: HF source weights + GGUF/MLX artifacts (binaries live on HF)
+# bin/:    llama.cpp test binaries (llama-server / llama-quantize + dylibs)
+/models/
+/bin/
+*.safetensors
+*.gguf
+*.db
+*.db-wal
+*.db-shm
+distill_cache.jsonl
+
+# ===== llama.cpp source (cloned at ../llama.cpp, outside repo; safety net) =====
+/llama.cpp/
+
+# ===== Misc =====
+__pycache__/
+*.pyc
+.DS_Store
