@@ -129,8 +129,11 @@ memgate-mcp/
 ├── .gitignore
 ├── pyproject.toml         # deps: mcp, openai
 ├── memory_mcp.py          # local MCP service
-└── training/              # (coming soon: distill_data.py, train_sft.py, eval_memory.py)
+└── training/
+    └── train_memory.py    # full Colab pipeline: seed distill → SFT → 200-sample eval → HF upload
 ```
+
+Running `training/train_memory.py` (Colab or locally) requires `TEACHER_API_KEY`; optional overrides `TEACHER_BASE_URL` / `TEACHER_MODEL` for the teacher vLLM endpoint (default `http://localhost:8000/v1`); the upload stage reads `HF_TOKEN`.
 
 Weights, GGUFs and the local test environment (`models/`, `bin/`) never enter git — binaries live on HF, see `.gitignore`.
 
