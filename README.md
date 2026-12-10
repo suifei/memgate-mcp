@@ -28,6 +28,27 @@ Headline numbers: **100% noise interception** (chit-chat never pollutes memory) 
 | [suifei/MemGate-0.8B-NVFP4](https://huggingface.co/suifei/MemGate-0.8B-NVFP4) | NVFP4 **safetensors** (1.0 GiB, modelopt format) |
 | [suifei/MemGate-0.8B-MLX](https://huggingface.co/suifei/MemGate-0.8B-MLX) | MLX bf16 (Apple Silicon) |
 
+## Quantization matrix — measured
+
+All variants pass the same contract suite: ADD (no `target_id`) · 2× NOOP interception · 2× UPDATE (alias `m_01`, zero hallucination) · 1× DELETE — **behaviorally identical across every backend** (the one judgment call — "NAS upgrade" reported as DELETE instead of UPDATE — is consistent everywhere: model behavior, not quantization drift).
+
+Measured on Apple Silicon 12C/32GB, llama.cpp `-ngl 0 -t 4 -c 8192`, same 304-token prompt, JSON outputs of 40–50 tokens:
+
+| Variant | Format / runtime | File | Process RSS | Gen tok/s | Contract |
+|---|---|---|---|---|---|
+| **Q8_0** ← recommended | GGUF · llama.cpp CPU | 774 MiB | ~1.9 GB (steady ~0.3 GB) | 90–105 | ✓ |
+| Q4_K_M | GGUF · llama.cpp CPU | 510 MiB | ~1.4 GB | 70–107 | ✓ |
+| FP8 E4M3 | GGUF · llama.cpp CPU | 746 MiB | ~1.4 GB | 17–21 ⚠ | ✓ |
+| NVFP4 | GGUF · llama.cpp CPU | 538 MiB | ~1.2 GB | 45–104 (median 75) | ✓ |
+| MLX bf16 | MLX · Metal GPU | 1.4 GiB | unified memory | ~20 (end-to-end, incl. prefill) | ✓ 6/6 |
+| FP8 / NVFP4 safetensors | vLLM · GPU | 1.1 / 1.0 GiB | VRAM | measure on your server | round-trip ✓ |
+
+Notes:
+
+- ⚠ **FP8 GGUF on CPU is slow**: the e4m3 dequant path has no optimized CPU kernel yet (flat ~19 tok/s regardless of warmth). FP8's home is GPU — use the safetensors checkpoint with vLLM. On CPU pick **Q8_0** (best speed/quality) or **NVFP4** (smallest file, near-Q8 speed).
+- Speed ranges reflect warm-up stages: the first request page-faults the whole weight file; a resident server settles at the top of each range (the reference 8091 server holds 90–105 tok/s for Q8_0).
+- RSS counts mmap-resident weight pages right after load; macOS compresses/reclaims inactive pages over time (the long-running Q8_0 server settles at ~0.3 GB).
+
 ## Architecture
 
 A decoupled three-tier design — it avoids the classic pitfall of loading model weights inside the MCP stdio script:
@@ -174,6 +195,21 @@ Apache-2.0
 ### 权重（Hugging Face）
 
 见上方表格（主权重 + GGUF/FP8/NVFP4/MLX 四个衍生库）。
+
+### 量化矩阵——实测
+
+所有变体过同一契约套件：ADD（无 target_id）· NOOP 拦截×2 · UPDATE 别名×2（零幻觉）· DELETE×1——**全后端行为一致**（NAS 换代报 DELETE 而非 UPDATE 是模型自身判断，各档一致，非量化漂移）。实测环境：Apple Silicon 12C/32GB、llama.cpp `-ngl 0 -t 4`、同一 304-token 提示词、40–50 token JSON 输出：
+
+| 变体 | 格式/后端 | 体积 | RSS | 生成 tok/s | 契约 |
+|---|---|---|---|---|---|
+| **Q8_0** ← 推荐 | GGUF · CPU | 774 MiB | ~1.9GB（稳态 ~0.3GB） | 90–105 | ✓ |
+| Q4_K_M | GGUF · CPU | 510 MiB | ~1.4GB | 70–107 | ✓ |
+| FP8 E4M3 | GGUF · CPU | 746 MiB | ~1.4GB | 17–21 ⚠ | ✓ |
+| NVFP4 | GGUF · CPU | 538 MiB | ~1.2GB | 45–104（中位 75） | ✓ |
+| MLX bf16 | MLX · Metal | 1.4 GiB | 统一内存 | ~20（端到端含 prefill） | ✓ 6/6 |
+| FP8/NVFP4 safetensors | vLLM · GPU | 1.1/1.0 GiB | 显存 | vLLM 服务器实测 | 往返 ✓ |
+
+要点：⚠ **FP8 GGUF 纯 CPU 慢**（e4m3 反量化内核未优化，速度不随预热变化）——FP8 的主场在 GPU（vLLM + safetensors）；纯 CPU 选 **Q8_0**（速度/质量最佳）或 **NVFP4**（体积最小、速度接近 Q8）。速度区间反映预热阶段：首请求要 page-fault 全部权重，常驻服务稳态即区间高位（8091 参照服务 Q8_0 稳在 90–105）。RSS 按加载后口径计（含 mmap 驻留权重页；macOS 会随时间压缩回收，长跑 Q8_0 稳态 ~0.3GB）。
 
 ### 架构
 
