@@ -645,6 +645,11 @@ llm_client = OpenAI(base_url=LLM_BASE_URL, api_key=LLM_API_KEY)
 
 
 def do_consolidate(dialog: str, project_id: str = "global", ttl_days: Optional[float] = None) -> dict:
+    return consolidate_into(store, llm_client, LLM_MODEL, dialog, project_id, ttl_days)
+
+
+def consolidate_into(store: MemoryStore, llm_client: OpenAI, model: str, dialog: str,
+                     project_id: str, ttl_days: Optional[float] = None) -> dict:
     candidates = store.search(dialog, project_ids=[project_id], top_k=10, pad_recent=True, touch_access=False)
     alias_to_id: dict[str, int] = {}
     existing_payload = []
@@ -660,7 +665,7 @@ def do_consolidate(dialog: str, project_id: str = "global", ttl_days: Optional[f
 
     try:
         resp = llm_client.chat.completions.create(
-            model=LLM_MODEL,
+            model=model,
             temperature=0.0,
             max_tokens=384,
             response_format={"type": "json_schema", "json_schema": {"name": "memory_ops", "schema": MEMORY_SCHEMA}},

@@ -3,9 +3,20 @@
 <a id="english"></a>
 [English](#english) | [中文](#chinese)
 
-**MemGate** ("记忆闸门", Memory Gate) is a **0.8B** agent long-term-memory controller fine-tuned from [Qwen/Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B-Base). Given [existing memories] + [latest dialogue], it emits strict JSON ops — `ADD` / `UPDATE` / `DELETE` / `NOOP` — acting as the "librarian" of a local MCP memory service. You train the librarian, not the notebook: the weights only ever decide insert/update/delete (~50 ms per call, frozen after training), while the memories themselves live in SQLite with real-time reads/writes — **new memories never require retraining**.
+**MemGate** ("记忆闸门", Memory Gate) is a **0.8B** agent long-term-memory controller fine-tuned from [Qwen/Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B). Given [existing memories] + [latest dialogue], it emits strict JSON ops — `ADD` / `UPDATE` / `DELETE` / `NOOP` — acting as the "librarian" of a local MCP memory service. The model selects operations while SQLite stores the memories. New memories can be written without retraining.
 
-Headline numbers: **100% noise interception** (chit-chat never pollutes memory) · **precise ADD/UPDATE/DELETE dispatch** · 100% valid-JSON rate · 0% hallucinated `target_id`.
+## Six cross-session tasks after 29 turns
+
+| Memory system | Tasks passed | Active items / history turns | Mean reader input tokens |
+|---|---:|---:|---:|
+| No memory | 1/6 | 0 | 103.5 |
+| Full context | 5/6 | 29 turns | 1,611.5 |
+| Append-only RAG | 5/6 | 29 items | 444.7 |
+| MemGate | 6/6 | 5 items | 285.7 |
+
+In this scripted run, MemGate blocked writes on 22/22 noise turns and used 82.3% fewer reader input tokens than full context. Append-only RAG selected the superseded FastAPI stack for the health endpoint. All four arms used the same Qwen4-35B reader. [Answers and rules](benchmarks/results/ab_stress_report.md) · [Reproduce](benchmarks/README.md)
+
+![Accelerated replay of gate actions and the four-arm comparison](benchmarks/results/stress-demo.gif)
 
 ## Benchmark (200 held-out validation samples)
 
@@ -18,6 +29,8 @@ Headline numbers: **100% noise interception** (chit-chat never pollutes memory) 
 | Miss rate (false negative) | 3.3% | **0.8%** |
 | UPDATE/DELETE `target_id` F1 | 31.0% | **73.4%** |
 
+The 200 held-out examples came from the same Qwen4-35B-A3B-FP8 distillation pool as the training data. They measure operation selection and JSON compliance on that distribution. Cross-session reader accuracy is measured separately above.
+
 ## Weights (Hugging Face)
 
 | Repo | Contents |
@@ -27,6 +40,20 @@ Headline numbers: **100% noise interception** (chit-chat never pollutes memory) 
 | [suifei/MemGate-0.8B-FP8](https://huggingface.co/suifei/MemGate-0.8B-FP8) | FP8 E4M3 block-wise **safetensors** (1.1 GiB, vLLM-native, Qwen official recipe) |
 | [suifei/MemGate-0.8B-NVFP4](https://huggingface.co/suifei/MemGate-0.8B-NVFP4) | NVFP4 **safetensors** (1.0 GiB, modelopt format) |
 | [suifei/MemGate-0.8B-MLX](https://huggingface.co/suifei/MemGate-0.8B-MLX) | MLX bf16 (Apple Silicon) |
+
+## CPU latency and memory
+
+Apple M6 (12 CPU cores, 32 GiB), Q8_0, llama.cpp `-ngl 0 -t 4 -c 8192` and CPU ONNX BGE. The memory layer runs locally with zero GPU-offloaded model layers and $0 in external inference API fees. Reader and judge compute are outside this measurement. RSS is sampled per process.
+
+| Measurement | Sample | Result |
+|---|---:|---:|
+| Mean consolidation | 29 turns | 1396.5 ms |
+| Sequential throughput | 29 turns | 0.72 turns/s |
+| Mean hybrid recall | 6 queries, top 6, 5 active rows | 3.6 ms |
+| Gate RSS | maximum of 29 post-request samples | 1153.3 MiB |
+| Python process RSS (BGE, SQLite client, interpreter) | one post-recall sample | 148.2 MiB |
+
+[CPU profile and reproduction](benchmarks/results/cpu_profile.md) · [End-to-end benchmark reports](benchmarks/results)
 
 ## Quantization matrix — measured
 
@@ -183,13 +210,14 @@ memgate-mcp/
 ├── .gitignore
 ├── pyproject.toml         # deps: mcp, openai
 ├── memory_mcp.py          # local MCP service
+├── benchmarks/            # reproducible stress, CPU and LongMemEval runs
 └── training/
     ├── distill_data.py    # teacher distillation → 3k SFT samples (secrets via env)
     ├── train_sft.py       # Colab full SFT + model card + HF upload
     └── eval_memory.py     # 200-sample automated eval (8 metrics + bad cases)
 ```
 
-Running `training/train_memory.py` (Colab or locally) requires `TEACHER_API_KEY`; optional overrides `TEACHER_BASE_URL` / `TEACHER_MODEL` for the teacher vLLM endpoint (default `http://localhost:8000/v1`); the upload stage reads `HF_TOKEN`.
+Running `training/distill_data.py` (Colab or locally) requires `TEACHER_API_KEY`; optional overrides `TEACHER_BASE_URL` / `TEACHER_MODEL` for the teacher vLLM endpoint (default `http://localhost:8000/v1`); the upload stage reads `HF_TOKEN`.
 
 Weights, GGUFs and the local test environment (`models/`, `bin/`) never enter git — binaries live on HF, see `.gitignore`.
 
@@ -202,9 +230,11 @@ Apache-2.0
 <a id="chinese"></a>
 ## 中文
 
-**MemGate**（"记忆闸门"）是微调自 [Qwen/Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B-Base) 的 **0.8B** agent 长期记忆管理模型：给定【已有记忆】+【最新对话】，输出严格 JSON 操作指令（`ADD` / `UPDATE` / `DELETE` / `NOOP`），作为本地 MCP 记忆服务的"记忆管理员"。
+**MemGate**（"记忆闸门"）是微调自 [Qwen/Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B) 的 **0.8B** agent 长期记忆管理模型：给定【已有记忆】+【最新对话】，输出严格 JSON 操作指令（`ADD` / `UPDATE` / `DELETE` / `NOOP`），作为本地 MCP 记忆服务的"记忆管理员"。
 
-训的是**管理员**，不是**笔记本**——模型权重只负责判断增删改（毫秒级推理，上线后固定），所有记忆文本存在 SQLite 里实时读写，新记忆永远不需要重新训练。最惊艳的指标：**100% 拦住废话污染**、**精准放行 ADD/UPDATE/DELETE**、100% JSON 合规、0% target_id 幻觉。
+模型决定增删改，SQLite 保存记忆文本。写入新记忆无需重新训练。
+
+在 29 轮中文对话后的 6 道冷启动任务中，无记忆、全量历史、追加式 RAG、MemGate 分别通过 1、5、5、6 题。MemGate 拦截了 22/22 轮噪声，保留 5 条活跃记忆，Reader 平均输入 285.7 tokens，比全量历史少 82.3%。[逐题答案与规则](benchmarks/results/ab_stress_report.md) · [复现命令](benchmarks/README.md)
 
 ### Benchmark（200 条留出验证）
 
@@ -217,9 +247,13 @@ Apache-2.0
 | 漏记率（False Negative） | 3.3% | **0.8%** |
 | UPDATE/DELETE target_id F1 | 31.0% | **73.4%** |
 
+这 200 条样本与训练集来自同一个 Qwen4-35B-A3B-FP8 蒸馏数据池，衡量同分布下的 JSON 和操作选择能力。
+
 ### 权重（Hugging Face）
 
 见上方表格（主权重 + GGUF/FP8/NVFP4/MLX 四个衍生库）。
+
+在 Apple M6 的独立 CPU 测量中，Q8_0 平均记账 1,396.5 ms，混合召回 3.6 ms。闸门进程 RSS 在 29 次请求后的最大采样值为 1,153.3 MiB。记忆层使用本地推理，Reader 和 Judge 的开销另计。[CPU 测量](benchmarks/results/cpu_profile.md)
 
 ### 量化矩阵——实测
 

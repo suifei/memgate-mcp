@@ -29,3 +29,4 @@ distill_cache.jsonl
 __pycache__/
 *.pyc
 .DS_Store
+/benchmarks/cache/

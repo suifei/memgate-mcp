@@ -29,3 +29,5 @@ memgate-mcp = "memory_mcp:mcp.run"
 
 [tool.setuptools]
 py-modules = ["memory_mcp"]
+[project.optional-dependencies]
+benchmarks = ["huggingface_hub", "tqdm"]

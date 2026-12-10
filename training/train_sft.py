@@ -130,6 +130,7 @@ if os.environ.get("UPLOAD_TO_HF", "1") == "1":
     HF_REPO  = "suifei/MemGate-0.8B"
 
     model_card = """---
+library_name: transformers
 license: apache-2.0
 base_model: Qwen/Qwen3.5-0.8B
 language:
@@ -159,10 +160,66 @@ Given retrieved existing memories and recent dialogue turns, it outputs strict, 
 | False Negative (Miss Rate) | 3.3% | **0.8%** |
 | UPDATE/DELETE `target_id` F1 | 31.0% | **73.4%** |
 
+The 200 held-out examples were sampled from the same Qwen4-35B-A3B-FP8 teacher-distilled pool as the 3,000 training examples. Those metrics measure gate operations on that distribution. The six-task cross-session test measures final reader answers.
+
 ## Usage
 
-Works with `vLLM`, `transformers`, or pure-CPU `llama-server` (recommended `Q8_0` GGUF, ~850MB RAM).
+Works with `vLLM`, `transformers`, or pure-CPU `llama-server` (recommended `Q8_0` GGUF).
 Make sure to disable thinking mode (`enable_thinking=False`) and use `temperature=0.0`.
+
+## Code & MCP Service
+
+- **GitHub**: [suifei/memgate-mcp](https://github.com/suifei/memgate-mcp) — memory_mcp.py local MCP memory server (stdio/HTTP) + Colab training pipeline
+- **Quantized derivatives**: [GGUF Q8_0/Q4_K_M](https://huggingface.co/suifei/MemGate-0.8B-GGUF) · [FP8](https://huggingface.co/suifei/MemGate-0.8B-FP8) · [NVFP4](https://huggingface.co/suifei/MemGate-0.8B-NVFP4) · [MLX](https://huggingface.co/suifei/MemGate-0.8B-MLX)
+
+## Inference contract
+
+Pass the following text as the **system message**, preserving the Chinese delimiters and operation names.
+
+```text
+你是 Agent 长期记忆管理器。根据【已有记忆】和【最新对话】，判断需要执行的记忆操作，严格只输出紧凑 JSON：{"ops":[...]}
+操作格式（严格区分字段）：
+- 新增：{"action":"ADD","type":"preference|fact|project|constraint","content":"原子事实","confidence":0.95}（禁止包含 target_id）
+- 更新：{"action":"UPDATE","target_id":"已有id","type":"preference|fact|project|constraint","content":"更新后的原子事实","confidence":0.95}
+- 删除：{"action":"DELETE","target_id":"已有id"}
+规则：
+1. 仅记录对未来长期有用的用户本人稳定事实、偏好、项目进展或明确约束；
+2. 闲聊、翻译查词、一次性报错、假设讨论、或帮朋友/同事代问的信息一律不记，输出 {"ops":[]}；
+3. 若新信息更新或推翻了【已有记忆】，必须用 UPDATE/DELETE 并写明更新后的新内容，禁止重复 ADD。
+```
+
+Use a separate **user message**. Supply up to ten retrieved memories as a JSON array of objects with `id` and `content`, mapping their database IDs to `m_01` through `m_10`. This example starts with an empty store.
+
+```text
+【已有记忆】
+[]
+
+【最新对话】
+User: ephemeral 怎么翻译？
+Assistant: 临时的。
+```
+
+Q8_0 output for this translation request:
+
+```json
+{"ops":[]}
+```
+
+Decode at `temperature=0` with `max_tokens=384`, `chat_template_kwargs={"enable_thinking": false}` and the server's `MEMORY_SCHEMA` as the JSON response format. [Runtime and schema](https://github.com/suifei/memgate-mcp/blob/main/memory_mcp.py)
+
+## CPU latency and memory
+
+Apple M6 (12 CPU cores, 32 GiB), Q8_0, llama.cpp `-ngl 0 -t 4 -c 8192` and CPU ONNX BGE. The memory layer runs locally with zero GPU-offloaded model layers and $0 in external inference API fees. Reader and judge compute are outside this measurement. RSS is sampled per process.
+
+| Measurement | Sample | Result |
+|---|---:|---:|
+| Mean consolidation | 29 turns | 1396.5 ms |
+| Sequential throughput | 29 turns | 0.72 turns/s |
+| Mean hybrid recall | 6 queries, top 6, 5 active rows | 3.6 ms |
+| Gate RSS | maximum of 29 post-request samples | 1153.3 MiB |
+| Python process RSS (BGE, SQLite client, interpreter) | one post-recall sample | 148.2 MiB |
+
+[CPU profile and reproduction](https://github.com/suifei/memgate-mcp/blob/main/benchmarks/results/cpu_profile.md) · [End-to-end benchmark reports](https://github.com/suifei/memgate-mcp/tree/main/benchmarks/results)
 """
     Path(FINAL_DIR, "README.md").write_text(model_card, encoding="utf-8")
 
