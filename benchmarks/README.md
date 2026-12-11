@@ -32,3 +32,15 @@ The reports preserve model answers, rule outcomes, gate actions and SQLite size 
 Each question and mode gets a fresh SQLite store. The command also redirects the server module's import-time database and bad-case path into a temporary directory. Local result caches in `benchmarks/cache/` contain questions, predictions and reference answers. Completed questions are reused only with a matching protocol, dataset and model configuration. An interrupted question is rerun. Use `--data-file` for a local JSON in LongMemEval's list-of-questions format. Set `--types '' --limit 0` for all questions and categories. Use `--jobs 3` to process three independent question stores at once. A store always ingests windows in chronological order. Invalid JSON from the gate produces a counted failed write and evaluation continues with the existing store. Connectivity failures stop the run. The number of history windows determines runtime.
 
 The official English [dataset](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned) and the community [Chinese translation](https://huggingface.co/datasets/justis-xu/memory-eval-zh) are separate releases. The translated S file has 470 questions. Match question IDs when comparing languages.
+
+To reproduce the paired Chinese sample, download the community translation and pass its path to the runner. The report pairs all six question IDs against the English update slice. The published long-history runs used three concurrent questions and sequential windows within each question.
+
+```sh
+hf download justis-xu/memory-eval-zh --type dataset \
+  --revision e209267490c686980b29c1bd9571a01edcde1877 \
+  --include longmemeval-s/longmemeval_s_cleaned_zh.json --local-dir benchmarks/cache/zh
+python benchmarks/eval_longmemeval.py \
+  --data-file benchmarks/cache/zh/longmemeval-s/longmemeval_s_cleaned_zh.json \
+  --types knowledge-update --limit 6 --jobs 3 \
+  --out benchmarks/results/longmemeval_s_zh.md
+```

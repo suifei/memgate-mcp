@@ -174,6 +174,8 @@ Make sure to disable thinking mode (`enable_thinking=False`) and use `temperatur
 
 On a 30-question English LongMemEval Oracle sample, MemGate answered **13/30** correctly and append-only RAG answered **23/30**. Knowledge updates were 1/10 versus 7/10. Both systems correctly abstained on 10/10 unanswerable questions. Mean reader input fell from 2,854 to 227 tokens. The reader and judge were Qwen4-35B-A3B-FP8. [Sample, scoring and per-question outcomes](https://github.com/suifei/memgate-mcp/blob/main/benchmarks/results/longmemeval_oracle.md)
 
+On English LongMemEval-S, the same reader answered **15/30** with MemGate and **28/30** with append-only RAG across 15 update and 15 abstention questions. The gate returned invalid JSON for 7/4003 history windows. Those writes failed and all questions were scored. On the separate 50-question English update slice (15 questions overlap), the scores were 2/50 and 43/50, respectively. An exploratory six-question Chinese translation slice scored 0/6 and 6/6. [Results and error analysis](https://github.com/suifei/memgate-mcp/blob/main/benchmarks/results/v1_report.md)
+
 ## Inference contract
 
 Pass the following text as the **system message**, preserving the Chinese delimiters and operation names.

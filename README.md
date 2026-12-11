@@ -20,6 +20,8 @@ The 100-turn repetition test retained five active items and blocked writes on 93
 
 On a 30-question English LongMemEval Oracle sample, MemGate answered **13/30** correctly and append-only RAG answered **23/30**. Knowledge updates were 1/10 versus 7/10. Both systems correctly abstained on 10/10 unanswerable questions. Mean reader input fell from 2,854 to 227 tokens. The reader and judge were Qwen4-35B-A3B-FP8. [Sample, scoring and per-question outcomes](benchmarks/results/longmemeval_oracle.md)
 
+On English LongMemEval-S, the same reader answered **15/30** with MemGate and **28/30** with append-only RAG across 15 update and 15 abstention questions. The gate returned invalid JSON for 7/4003 history windows. Those writes failed and all questions were scored. On the separate 50-question English update slice (15 questions overlap), the scores were 2/50 and 43/50, respectively. An exploratory six-question Chinese translation slice scored 0/6 and 6/6. [Scorecards and failure analysis](benchmarks/results/v1_report.md)
+
 ![Accelerated replay of gate actions and the four-arm comparison](benchmarks/results/stress-demo.gif)
 
 ## Benchmark (200 held-out validation samples)
@@ -241,6 +243,8 @@ Apache-2.0
 在 29 轮中文对话后的 6 道冷启动任务中，无记忆、全量历史、追加式 RAG、MemGate 分别通过 1、5、5、6 题。MemGate 拦截了 22/22 轮噪声，保留 5 条活跃记忆，Reader 平均输入 285.7 tokens，比全量历史少 82.3%。[逐题答案与规则](benchmarks/results/ab_stress_report.md) · [复现命令](benchmarks/README.md)
 
 英文 LongMemEval Oracle 抽样 30 题，MemGate 答对 13 题，追加式 RAG 答对 23 题。两组拒答题都是 10/10，知识更新分别为 1/10 和 7/10。[公开样本逐题结果](benchmarks/results/longmemeval_oracle.md)
+
+英文 LongMemEval-S 的 50 道知识更新题，MemGate 通过 2/50，追加式 RAG 通过 43/50。社区中文译本中六道配对题分别通过 0/6 和 6/6。[总报告与错题](benchmarks/results/v1_report.md)
 
 ### Benchmark（200 条留出验证）
 
