@@ -69,6 +69,33 @@ Reader 和 Judge 均使用 Qwen4-35B-A3B-FP8，温度为 0。两组使用相同�
 
 [逐题结果](longmemeval_s_updates.md)
 
+### S 中文，配对知识更新
+
+| 方法 | 正确率 | 每题平均条目 | 条目压缩率 | 平均输入 tokens |
+|---|---:|---:|---:|---:|
+| `naive-rag` | **100.0%** (6/6) | 120.5 (from 120.5 windows) | 0.0% | 6356 |
+| `memgate` | **0.0%** (0/6) | 37.2 (from 120.5 windows) | 69.2% | 455 |
+
+| 类别 | 追加式 RAG | MemGate |
+|---|---:|---:|
+| `knowledge-update` | 100.0% (6/6) | 0.0% (0/6) |
+
+[逐题结果](longmemeval_s_zh.md)
+
+### 同题中英对照
+
+中文使用社区 S 译本修订 `e209267490c686980b29c1bd9571a01edcde1877`，按文件顺序取六道知识更新题。这六个 ID 均在英文专项中。两组都用英文 Reader/Judge 指令，按原语言提供问题、记忆和参考答案。相同的 800 字符上限在两种语言中会保留不同的信息量。样本量很小，不能把差异全部归因于语言。
+
+| 题号 | 英文 RAG | 中文 RAG | 英文 MemGate | 中文 MemGate |
+|---|---:|---:|---:|---:|
+| 6a1eabeb | pass | pass | fail | fail |
+| 6aeb4375 | pass | pass | fail | fail |
+| 830ce83f | fail | pass | fail | fail |
+| 852ce960 | fail | pass | fail | fail |
+| 945e3d21 | pass | pass | fail | fail |
+| d7c942c3 | pass | pass | fail | fail |
+| 通过题数 | 4/6 | 6/6 | 0/6 | 0/6 |
+
 ## 英文错题
 
 - `6a1eabeb` 的 5 公里最好成绩从 27:12 更新至 25:50。MemGate 组仍答 27:12，追加式 RAG 组给出了新成绩。新成绩出现在用户消息第 190 个字符，落在两个组共同使用的 800 字符窗口内。
